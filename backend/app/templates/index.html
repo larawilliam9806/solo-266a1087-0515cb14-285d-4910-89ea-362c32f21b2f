@@ -209,9 +209,11 @@
   </div>
 
   <footer>
-    补录事务：整批 INSERT + <code>setval</code> 推进 + 闸门更新同提交 ｜ 撞号/失败 → 整批回滚 ｜
-    发号切换走咨询锁互斥，短暂等待，允许跳号<br>
-    验收自测：<code>backend/scripts/selftest.py</code> ｜ 双连接演示：<code>backend/scripts/two_connections_demo.py</code> ｜
+    补录事务：整批 INSERT + 高水位闸门 <code>alarm_seq_gate</code> 原子提交 ｜ 序列仅在成功提交后最佳努力前锚
+    （<code>setval</code> 非事务性，失败/中断批次绝不推进在线号段；<code>alarm_next_id()</code> 带事故自愈回锚）｜
+    撞号/失败 → 整批回滚 ｜ 发号切换走咨询锁互斥，短暂等待，允许跳号<br>
+    验收自测：<code>backend/scripts/selftest.py</code> ｜ 中断恢复演练：<code>backend/scripts/interrupt_recovery_test.py</code> ｜
+    双连接演示：<code>backend/scripts/two_connections_demo.py</code> ｜
     <code>docker compose up -d --build</code>
   </footer>
 </div>

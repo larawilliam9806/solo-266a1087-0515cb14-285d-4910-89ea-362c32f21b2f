@@ -3,12 +3,17 @@
 关键不变量：
 * 一个批次的所有历史告警在【单个事务】内插入；任何撞号/写入失败 → 整体回滚，
   批次表状态落为 rolled_back/failed，已提交的在线告警不受影响。
-* 提交成功后在同一事务内：推进 alarm_id_seq 到
-  max(序列当前预留位置, 批次最大主键)，并把闸门 floor_id 置为批次最大主键。
+* 提交事务内只写历史行与高水位闸门 ``alarm_seq_gate.floor_id``（均为事务表，
+  可原子回滚），【不调用 setval】——序列推进是非事务性的，放在事务内会在
+  提交中断时泄漏近 BIGINT 上限的巨型位置。
+* 批次 COMMIT 成功后，才在独立短事务里最佳努力地把序列前锚到新闸门水位；
+  即使该前锚失败，``alarm_next_id()`` 的闸门重锚/事故自愈协议仍保证
+  所有旧连接接下来的新号高于历次成功补录的最大原号。
 """
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -18,6 +23,8 @@ from psycopg2.extras import Json, RealDictCursor
 
 from . import config
 from .db import connect, get_conn, jsonable_row
+
+logger = logging.getLogger("alarm-backfill")
 
 
 class BatchValidationError(Exception):
@@ -281,8 +288,59 @@ def _mark_batch_terminal(batch_id: str, status: str, error: str) -> None:
         pass
 
 
+def _anchor_sequence_after_commit(new_floor: int, batch_id: str) -> dict[str, Any]:
+    """批次成功 COMMIT 后，最佳努力地把共享序列前锚到新闸门水位。
+
+    为什么不能放在提交事务里：PostgreSQL 的序列推进（nextval/setval）是
+    【非事务性】的——事务回滚、连接中断或进程被杀都不会撤销已经生效的
+    setval。旧实现把 ``setval(seq, 批次最大原号)`` 放在补录事务内，
+    近 BIGINT 上限的批次一旦在 setval 之后、COMMIT 之前中断，批次行与
+    闸门随事务回滚，序列却永久停在接近 MAXVALUE 的位置，在线发号随即
+    耗尽。现在提交事务只写批次行 + 闸门（都是事务表，原子回滚），
+    序列前锚移到 COMMIT 成功之后：
+
+    * 此时批次已 durable，闸门 floor 已持久化，前锚到 new_floor 是
+      合法切换，即使随后进程死亡也与“成功补录”状态一致；
+    * 本步骤失败也不影响入库结果——``alarm_next_id()`` 的闸门/重锚
+      协议会在第一次在线取号时把任意旧会话重新锚到 floor 之上；
+    * 与在线发号共用同一把咨询锁，保持切换线性化。
+    """
+    try:
+        with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (config.SEQ_SWITCH_LOCK_KEY,))
+            cur.execute(
+                "SELECT setval('alarm_id_seq', "
+                "GREATEST((SELECT last_value FROM alarm_id_seq), %s), true) AS pos",
+                (new_floor,),
+            )
+            seq_pos = int(cur.fetchone()["pos"])
+            cur.execute(
+                "UPDATE backfill_batches "
+                "SET check_report = check_report || %s::jsonb WHERE id = %s",
+                (json.dumps({"sequence_position": seq_pos}, ensure_ascii=False), batch_id),
+            )
+        return {"sequence_position": seq_pos}
+    except Exception as exc:  # noqa: BLE001 - 锚定失败不得把已成功的提交变成失败
+        logger.warning(
+            "批次 %s 提交后序列前锚失败（不影响入库，闸门协议兜底）: %s: %s",
+            batch_id, type(exc).__name__, exc,
+        )
+        return {"sequence_position": None, "anchor_error": f"{type(exc).__name__}: {exc}"}
+
+
+def repair_sequence() -> dict[str, Any]:
+    """调用 SQL 修复函数，对被旧版本泄漏 setval 污染的序列做一次保守回锚。"""
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM alarm_repair_sequence()")
+        row = cur.fetchone()
+    return jsonable_row(dict(row)) if row else {}
+
+
 def commit_batch(batch_id: str) -> dict:
-    """原子入库：整批历史告警 + 序列推进 + 闸门更新在同一事务。
+    """原子入库：整批历史告警 + 闸门高水位更新在同一事务内提交。
+
+    序列前锚在 COMMIT 成功后的独立短事务中最佳努力执行（见
+    ``_anchor_sequence_after_commit``），因此提交中断/失败不会移动序列。
 
     成功返回最新批次；撞号抛 BatchConflictError(409)，其它失败抛 BatchCommitError(500)。
     任何失败都保证 alarms 中没有本批任何一行。
@@ -334,12 +392,12 @@ def commit_batch(batch_id: str) -> dict:
                 ],
             )
 
-            # 推进带缓存序列到 max(序列当前预留位置, 批次最大原主键)：
-            # 既保证不回拨、不与已预留号段复用，又保证后续新号严格高于批次最大主键。
-            cur.execute("SELECT last_value FROM alarm_id_seq")
-            seq_last = cur.fetchone()[0] or 0
-            new_pos = max(int(seq_last), max_id)
-            cur.execute("SELECT setval('alarm_id_seq', %s, true)", (new_pos,))
+            # 注意：这里【绝不】调用 setval/nextval 推进序列。序列推进是非
+            # 事务性的，放在本事务内会在“setval 之后、COMMIT 之前中断/失败”
+            # 时泄漏巨型位置（近 BIGINT 上限批次会耗尽在线号段）。
+            # 序列切换完全由持久化的闸门 floor + alarm_next_id() 重锚协议
+            # 保证；提交成功后再做一次最佳努力前锚（见事务外的
+            # _anchor_sequence_after_commit）。
 
             # 高水位闸门单调推进：floor 取“历史所有成功批次最大主键”的最大值，
             # 因此即使后续补录的批次原号较小，旧连接的新号也仍高于本次（及历次）批次最大号。
@@ -358,7 +416,7 @@ def commit_batch(batch_id: str) -> dict:
                 "min_id": min_id,
                 "max_id": max_id,
                 "gate_floor": new_floor,
-                "sequence_position": new_pos,
+                "switch": "gate-floor + alarm_next_id() re-anchor (post-commit seq anchor)",
             }
             cur.execute(
                 "UPDATE backfill_batches SET status = 'committed', valid_count = %s, "
@@ -387,6 +445,9 @@ def commit_batch(batch_id: str) -> dict:
         raise BatchCommitError(f"批次写入失败，整批已回滚: {exc}") from exc
     else:
         conn.close()
+        # 批次已原子提交（历史行 + 闸门均 durable）：此后才允许前锚共享序列。
+        # 失败/中断的提交永远走不到这里，因此失败批次的原号不可能耗掉在线号段。
+        _anchor_sequence_after_commit(new_floor, batch_id)
 
     return get_batch(batch_id)  # type: ignore[return-value]
 
