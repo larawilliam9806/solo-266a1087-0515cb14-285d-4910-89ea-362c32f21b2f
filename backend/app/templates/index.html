@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>旧库告警补录 · 在线采集发号台</title>
+<style>
+  :root {
+    --bg:#0f172a; --panel:#ffffff; --ink:#0f172a; --muted:#64748b;
+    --line:#e2e8f0; --brand:#1d4ed8; --brand-soft:#dbeafe;
+    --ok:#047857; --ok-soft:#d1fae5; --warn:#b45309; --warn-soft:#fef3c7;
+    --err:#b91c1c; --err-soft:#fee2e2; --mono: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+         background:#f1f5f9; color:var(--ink); font-size:14px; }
+  header.top { background:linear-gradient(120deg,#0f172a,#1e3a8a); color:#fff; padding:18px 28px; }
+  header.top h1 { margin:0 0 4px; font-size:20px; letter-spacing:.5px; }
+  header.top p { margin:0; color:#bfdbfe; font-size:13px; }
+  .wrap { max-width:1440px; margin:0 auto; padding:18px 22px 60px; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px; }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 16px; }
+  .stat .k { color:var(--muted); font-size:12px; margin-bottom:6px; }
+  .stat .v { font-family:var(--mono); font-size:18px; font-weight:700; word-break:break-all; }
+  .stat .sub { color:var(--muted); font-size:12px; margin-top:4px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; background:#94a3b8; }
+  .dot.on { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,.18); }
+  .dot.off { background:#ef4444; }
+  .grid { display:grid; grid-template-columns:minmax(0,1.85fr) minmax(340px,1fr); gap:16px; align-items:start; }
+  .col { display:flex; flex-direction:column; gap:16px; min-width:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px 18px; }
+  .card h2 { margin:0 0 4px; font-size:16px; display:flex; align-items:center; gap:8px; }
+  .card .desc { color:var(--muted); font-size:12.5px; margin:0 0 12px; line-height:1.6; }
+  label.fld { display:block; font-size:12.5px; color:#334155; font-weight:600; margin:10px 0 4px; }
+  input[type=text], input[type=number], select, textarea {
+    width:100%; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:13.5px;
+    font-family:inherit; background:#fff; color:var(--ink);
+  }
+  textarea { font-family:var(--mono); font-size:12.5px; min-height:210px; resize:vertical; line-height:1.55; }
+  input:focus, select:focus, textarea:focus { outline:2px solid #93c5fd; border-color:var(--brand); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .row + .row { margin-top:10px; }
+  button { cursor:pointer; border:1px solid transparent; border-radius:8px; padding:8px 14px; font-size:13.5px;
+           font-weight:600; transition:all .12s ease; font-family:inherit; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  .btn-primary { background:var(--brand); color:#fff; } .btn-primary:hover:not(:disabled){ background:#1e40af; }
+  .btn-ok { background:var(--ok); color:#fff; } .btn-ok:hover:not(:disabled){ background:#065f46; }
+  .btn-ghost { background:#f1f5f9; color:#1e3a8a; border-color:#cbd5e1; }
+  .btn-ghost:hover:not(:disabled){ background:#e2e8f0; }
+  .btn-warn { background:#fff7ed; color:var(--warn); border-color:#fdba74; }
+  .btn-sm { padding:4px 10px; font-size:12.5px; border-radius:7px; }
+  table { width:100%; border-collapse:collapse; font-size:12.8px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:12px; white-space:nowrap; }
+  td.mono, .mono { font-family:var(--mono); }
+  .table-scroll { max-height:340px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  .table-scroll table { margin:0; }
+  tr.sel { background:var(--brand-soft); }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:700; white-space:nowrap; }
+  .b-received { background:#e0e7ff; color:#3730a3; }
+  .b-checked { background:#dbeafe; color:#1e40af; }
+  .b-committed { background:var(--ok-soft); color:var(--ok); }
+  .b-rolled_back, .b-failed { background:var(--err-soft); color:var(--err); }
+  .b-history { background:#ede9fe; color:#5b21b6; }
+  .b-online { background:#cffafe; color:#155e75; }
+  .alert { border-radius:10px; padding:10px 12px; font-size:13px; line-height:1.6; margin-top:10px; white-space:pre-wrap; word-break:break-word; }
+  .alert.err { background:var(--err-soft); color:#7f1d1d; border:1px solid #fca5a5; }
+  .alert.ok { background:var(--ok-soft); color:#064e3b; border:1px solid #6ee7b7; }
+  .alert.warn { background:var(--warn-soft); color:#78350f; border:1px solid #fcd34d; }
+  .slot { border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:12px; background:#f8fafc; }
+  .slot-head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .slot-title { font-weight:700; font-size:14px; }
+  .slot-meta { color:var(--muted); font-size:12px; margin:6px 0 8px; line-height:1.7; }
+  .slot-meta b { color:var(--ink); font-family:var(--mono); }
+  .toast-wrap { position:fixed; right:18px; bottom:18px; display:flex; flex-direction:column; gap:8px; z-index:50; }
+  .toast { background:#0f172a; color:#fff; padding:10px 16px; border-radius:10px; font-size:13px; max-width:420px;
+           box-shadow:0 10px 30px rgba(0,0,0,.25); animation:pop .15s ease; }
+  .toast.err { background:#991b1b; } .toast.ok { background:#065f46; }
+  @keyframes pop { from{ transform:translateY(8px); opacity:0;} to{transform:none; opacity:1;} }
+  .muted { color:var(--muted); }
+  .right-actions { display:flex; gap:6px; }
+  .detail-items { max-height:260px; overflow:auto; margin-top:8px; border:1px solid var(--line); border-radius:10px; }
+  .kv { display:grid; grid-template-columns:96px 1fr; gap:4px 10px; font-size:12.8px; margin-top:8px; }
+  .kv .k { color:var(--muted); }
+  code { background:#f1f5f9; padding:1px 5px; border-radius:5px; font-family:var(--mono); font-size:12px; }
+  footer { text-align:center; color:var(--muted); font-size:12px; margin-top:26px; line-height:1.8; }
+  @media (max-width:1100px){ .grid{ grid-template-columns:1fr; } .stats{ grid-template-columns:repeat(2,1fr);} }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>旧库告警补录 · 在线采集发号台</h1>
+  <p>Flask + PostgreSQL ｜ 历史批次保留原主键原子补录 ｜ 在线写入走 <code style="background:rgba(255,255,255,.15);color:#fff">alarm_id_seq CACHE 20</code> 带缓存序列 ｜ 双常驻连接并发发号</p>
+</header>
+
+<div class="wrap">
+  <section class="stats">
+    <div class="stat">
+      <div class="k">数据库连接</div>
+      <div class="v"><span id="dbDot" class="dot off"></span><span id="dbState">检测中…</span></div>
+      <div class="sub" id="dbSub">/api/health</div>
+    </div>
+    <div class="stat">
+      <div class="k">序列 alarm_id_seq（CACHE）</div>
+      <div class="v" id="seqLast">—</div>
+      <div class="sub" id="seqSub">last_value / cache_size</div>
+    </div>
+    <div class="stat">
+      <div class="k">补录高水位闸门</div>
+      <div class="v" id="gateFloor">floor=0</div>
+      <div class="sub" id="gateEpoch">epoch=0（每次成功补录 +1）</div>
+    </div>
+    <div class="stat">
+      <div class="k">告警总量 / 历史 / 在线</div>
+      <div class="v" id="counts">—</div>
+      <div class="sub">历史按原号可查，在线号单调高于批次最大号</div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <!-- ============================ 左列：补录 ============================ -->
+    <div class="col">
+      <section class="card">
+        <h2>📥 提交历史告警批次（保留原主键）</h2>
+        <p class="desc">
+          粘贴 JSON：可以是数组 <code>[{&quot;id&quot;:1001,&quot;title&quot;:&quot;…&quot;}]</code>，
+          或 <code>{&quot;items&quot;:[…]}</code>。每条需 <code>id</code>（旧库告警编号）与 <code>title</code>；
+          可选 <code>severity</code>(critical/warning/info/debug)、<code>alarm_time</code>(ISO8601)、<code>payload</code>(对象)。
+          撞号或任何写入失败时，<b>整批回滚、一条都不入库</b>；已提交的在线告警不受影响。
+        </p>
+        <div class="row">
+          <input type="text" id="batchNo" placeholder="批次号（可选，留空自动生成，如 B-OLD-20261203-01）" style="flex:2;min-width:240px">
+          <button class="btn-ghost btn-sm" id="btnSample" type="button">填入示例</button>
+          <button class="btn-ghost btn-sm" id="btnPretty" type="button">格式化 JSON</button>
+        </div>
+        <label class="fld" for="jsonInput">批次 JSON</label>
+        <textarea id="jsonInput" spellcheck="false" placeholder='[{"id": 50001, "title": "旧库核心交换机端口抖动", "severity": "warning", "alarm_time": "2026-11-20T08:30:00+08:00", "payload": {"old_db": "legacy"}}]'></textarea>
+        <div class="row">
+          <button class="btn-ghost" id="btnStage" type="button">① 暂存批次</button>
+          <button class="btn-warn" id="btnCheck" type="button">② 提交并核对</button>
+          <button class="btn-ok" id="btnCommit" type="button">③ 提交并原子入库</button>
+          <span class="muted" id="formMsg"></span>
+        </div>
+        <div id="formAlert"></div>
+      </section>
+
+      <section class="card">
+        <h2>📚 补录批次 <button class="btn-ghost btn-sm" id="btnReloadBatches" type="button" style="margin-left:auto">刷新</button></h2>
+        <p class="desc">点击行查看明细与核对报告；“核对”只做撞号检查、不加锁，期间在线写入照常入库。</p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>批次号</th><th>状态</th><th>条数</th><th>编号区间</th><th>时间</th><th>操作</th></tr></thead>
+            <tbody id="batchRows"><tr><td colspan="6" class="muted" style="padding:14px">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" id="detailCard" style="display:none">
+        <h2>🔎 批次详情 <span id="detailBatchNo" class="mono muted" style="font-size:13px"></span></h2>
+        <div class="kv" id="detailKv"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn-warn btn-sm" id="btnDetailCheck" type="button">重新核对</button>
+          <button class="btn-ok btn-sm" id="btnDetailCommit" type="button">原子入库</button>
+          <span class="muted" id="detailMsg"></span>
+        </div>
+        <div id="detailReport"></div>
+        <div class="detail-items">
+          <table>
+            <thead><tr><th>原编号 id</th><th>标题</th><th>级别</th><th>告警时间</th><th>payload</th></tr></thead>
+            <tbody id="detailItems"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============================ 右列：在线采集 / 查询 ============================ -->
+    <div class="col">
+      <section class="card">
+        <h2>🔌 在线采集 · 两条常驻连接</h2>
+        <p class="desc">Web 进程内保持 <code>slot-1</code> / <code>slot-2</code> 两条长连接（各自持有序列缓存块），
+          分别写入新告警并显示序列发出的编号。补录切换后，<b>原连接</b>再取的号也会高于批次最大主键。</p>
+        <div id="slotCards"><div class="muted">加载连接状态…</div></div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn-ghost btn-sm" id="btnRefreshSlots" type="button">刷新连接状态</button>
+          <button class="btn-ghost btn-sm" id="btnRefreshAll" type="button">刷新全部</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>🔢 按原编号查询告警</h2>
+        <p class="desc">补录成功后，历史告警可直接用旧库原主键查到。</p>
+        <div class="row">
+          <input type="text" id="queryId" placeholder="输入告警编号，如 50001" style="flex:1;min-width:140px">
+          <button class="btn-primary btn-sm" id="btnQuery" type="button">查询</button>
+        </div>
+        <div id="queryResult"></div>
+      </section>
+
+      <section class="card">
+        <h2>🕒 最新告警 <button class="btn-ghost btn-sm" id="btnReloadAlarms" type="button" style="margin-left:auto">刷新</button></h2>
+        <div class="table-scroll" style="max-height:420px">
+          <table>
+            <thead><tr><th>编号</th><th>来源</th><th>标题</th><th>槽位</th></tr></thead>
+            <tbody id="alarmRows"><tr><td colspan="4" class="muted" style="padding:14px">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <footer>
+    补录事务：整批 INSERT + <code>setval</code> 推进 + 闸门更新同提交 ｜ 撞号/失败 → 整批回滚 ｜
+    发号切换走咨询锁互斥，短暂等待，允许跳号<br>
+    验收自测：<code>backend/scripts/selftest.py</code> ｜ 双连接演示：<code>backend/scripts/two_connections_demo.py</code> ｜
+    <code>docker compose up -d --build</code>
+  </footer>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script>
+const $ = (s, el=document) => el.querySelector(s);
+const $$ = (s, el=document) => Array.from(el.querySelectorAll(s));
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtTime = (s) => s ? String(s).replace('T',' ').slice(0,19) : '—';
+const STATUS_LABEL = {received:'已暂存', checked:'已核对', committed:'已入库', rolled_back:'已回滚', failed:'失败'};
+
+function toast(msg, kind='') {
+  const wrap = $('#toastWrap');
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.textContent = msg;
+  wrap.appendChild(t);
+  setTimeout(() => { t.style.opacity='0'; t.style.transition='opacity .3s'; setTimeout(()=>t.remove(), 320); }, 4200);
+}
+
+async function api(path, opts={}) {
+  const init = { headers: {'Content-Type':'application/json'}, ...opts };
+  if (opts.body && typeof opts.body !== 'string') init.body = JSON.stringify(opts.body);
+  const resp = await fetch(path, init);
+  let data = null;
+  try { data = await resp.json(); } catch(e) { data = {ok:false, error:'bad_json', message: await resp.text().catch(()=>'')}; }
+  return { status: resp.status, data };
+}
+
+function showAlert(el, kind, html) {
+  el.innerHTML = `<div class="alert ${kind}">${html}</div>`;
+}
+function clearAlert(el){ el.innerHTML=''; }
+
+// ---------------- 状态条 ----------------
+async function refreshStatus() {
+  try {
+    const { data } = await api('/api/health');
+    const dot = $('#dbDot'), st = $('#dbState'), sub = $('#dbSub');
+    if (data.ok) { dot.className='dot on'; st.textContent='正常'; sub.textContent='PostgreSQL 连通'; }
+    else { dot.className='dot off'; st.textContent='异常'; sub.textContent=esc(data.error||''); }
+  } catch(e) { $('#dbDot').className='dot off'; $('#dbState').textContent='不可达'; }
+
+  try {
+    const { data } = await api('/api/sequence');
+    if (data.ok) {
+      const s = data.sequence || {}, g = data.gate || {}, c = data.counts || {};
+      $('#seqLast').textContent = s.last_value ?? '—';
+      $('#seqSub').textContent = `cache_size=${s.cache_size ?? '?'}  start=${s.start_value ?? '?'}`;
+      $('#gateFloor').textContent = `floor=${g.floor_id ?? 0}`;
+      $('#gateEpoch').textContent = `epoch=${g.epoch ?? 0}  更新 ${fmtTime(g.updated_at)}`;
+      $('#counts').textContent = `${c.total ?? 0} / ${c.history_count ?? 0} / ${c.online_count ?? 0}`;
+    }
+  } catch(e) {}
+  refreshSlots();
+}
+
+// ---------------- 批次表单 ----------------
+const SAMPLE_ITEMS = [
+  {id: 50001, title: '旧库-核心交换机 Gi0/1 端口抖动', severity: 'warning', alarm_time: '2026-11-20T08:30:00+08:00', payload: {old_table:'alarm_2026', ticket:'WO-100231'}},
+  {id: 50002, title: '旧库-数据库连接池使用率超阈值', severity: 'critical', alarm_time: '2026-11-21T22:15:00+08:00', payload: {old_table:'alarm_2026', ticket:'WO-100232'}},
+  {id: 50100, title: '旧库-机房温度传感器告警', severity: 'info', alarm_time: '2026-11-22T09:05:00+08:00', payload: {old_table:'alarm_2026'}}
+];
+
+$('#btnSample').addEventListener('click', () => {
+  $('#jsonInput').value = JSON.stringify(SAMPLE_ITEMS, null, 2);
+  $('#batchNo').value = 'B-OLD-SAMPLE-' + new Date().toISOString().slice(0,10).replace(/-/g,'');
+});
+$('#btnPretty').addEventListener('click', () => {
+  try { $('#jsonInput').value = JSON.stringify(JSON.parse($('#jsonInput').value), null, 2); }
+  catch(e){ toast('JSON 解析失败：' + e.message, 'err'); }
+});
+
+function parseFormBatch() {
+  const raw = $('#jsonInput').value.trim();
+  if (!raw) throw new Error('请先粘贴批次 JSON');
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch(e) { throw new Error('JSON 格式错误：' + e.message); }
+  const items = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.items) ? parsed.items : null);
+  if (!items) throw new Error('JSON 必须是数组或包含 items 数组的对象');
+  return { batch_no: $('#batchNo').value.trim(), items };
+}
+
+async function submitBatch(mode) {
+  clearAlert($('#formAlert'));
+  let body;
+  try { body = parseFormBatch(); } catch(e) { showAlert($('#formAlert'),'err', esc(e.message)); return; }
+  const btns = ['#btnStage','#btnCheck','#btnCommit'].map(s=>$(s));
+  btns.forEach(b=>b.disabled=true);
+  try {
+    const created = await api('/api/batches', {method:'POST', body});
+    if (created.status !== 201 || !created.data.ok) {
+      const d = created.data;
+      if (d.problems) {
+        showAlert($('#formAlert'),'err', '校验未通过，批次未创建：\n' + d.problems.slice(0,20).map(p=>`#${p.index} [${p.field}] ${p.message}`).join('\n'));
+      } else {
+        showAlert($('#formAlert'),'err', esc(d.message || d.error || '提交失败'));
+      }
+      toast('批次提交被拒绝', 'err');
+      return;
+    }
+    const bid = created.data.batch.id;
+    toast(`批次已暂存：${created.data.batch.batch_no}（${created.data.batch.item_count} 条）`, 'ok');
+    await loadBatches();
+    await openBatch(bid);
+    if (mode === 'check' || mode === 'commit') {
+      const chk = await api(`/api/batches/${bid}/check`, {method:'POST'});
+      renderReport(chk.data.report);
+      if (!chk.data.ok || chk.data.report?.valid === false) {
+        showAlert($('#formAlert'),'warn', '核对发现撞号，未执行入库。可在详情中查看冲突编号。');
+        await openBatch(bid);
+        toast('核对发现撞号', 'err');
+        return;
+      }
+      showAlert($('#formAlert'),'ok', '核对通过，无主键冲突。');
+      if (mode === 'commit') {
+        const cm = await api(`/api/batches/${bid}/commit`, {method:'POST'});
+        await openBatch(bid); await loadBatches(); refreshStatus(); loadAlarms();
+        if (cm.data.ok) {
+          showAlert($('#formAlert'),'ok', `✅ 批次 ${cm.data.batch.batch_no} 已原子入库 ${cm.data.batch.item_count} 条；` +
+            `历史告警可按原号查询，序列/闸门已推进到 max=${cm.data.batch.max_id}。`);
+          toast('补录成功，整批已入库', 'ok');
+        } else {
+          showAlert($('#formAlert'),'err', '❌ 入库失败，整批已回滚：\n' + (cm.data.message || cm.data.error));
+          toast('撞号/写入失败：整批已回滚', 'err');
+        }
+      }
+    }
+  } finally { btns.forEach(b=>b.disabled=false); }
+}
+$('#btnStage').addEventListener('click', ()=>submitBatch('stage'));
+$('#btnCheck').addEventListener('click', ()=>submitBatch('check'));
+$('#btnCommit').addEventListener('click', ()=>submitBatch('commit'));
+
+// ---------------- 批次列表 / 详情 ----------------
+let selectedBatchId = null;
+async function loadBatches() {
+  const { data } = await api('/api/batches?limit=50');
+  const tb = $('#batchRows');
+  if (!data.ok || !data.items?.length) { tb.innerHTML = '<tr><td colspan="6" class="muted" style="padding:14px">暂无批次</td></tr>'; return; }
+  tb.innerHTML = data.items.map(b => `
+    <tr data-id="${esc(b.id)}" class="${b.id===selectedBatchId?'sel':''}" style="cursor:pointer">
+      <td class="mono">${esc(b.batch_no)}</td>
+      <td><span class="badge b-${esc(b.status)}">${STATUS_LABEL[b.status]||b.status}</span></td>
+      <td class="mono">${b.item_count}</td>
+      <td class="mono">${b.min_id ?? '—'} ~ ${b.max_id ?? '—'}</td>
+      <td class="muted">${fmtTime(b.created_at)}</td>
+      <td><div class="right-actions">
+        <button class="btn-ghost btn-sm" data-act="open">查看</button>
+        <button class="btn-warn btn-sm" data-act="check">核对</button>
+        <button class="btn-ok btn-sm" data-act="commit">入库</button>
+      </div></td>
+    </tr>`).join('');
+  $$('#batchRows tr').forEach(tr => tr.addEventListener('click', async (e) => {
+    if (e.target.closest('button')) return;
+    await openBatch(tr.dataset.id);
+  }));
+  $$('#batchRows button[data-act]').forEach(btn => btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const id = btn.closest('tr').dataset.id;
+    await openBatch(id);
+    if (btn.dataset.act === 'check') await runCheck(id);
+    if (btn.dataset.act === 'commit') await runCommit(id);
+  }));
+}
+$('#btnReloadBatches').addEventListener('click', loadBatches);
+
+async function openBatch(id) {
+  selectedBatchId = id;
+  const { data } = await api(`/api/batches/${id}`);
+  if (!data.ok) { toast(data.error||'加载批次失败','err'); return; }
+  const b = data.batch;
+  $('#detailCard').style.display = '';
+  $('#detailBatchNo').textContent = b.batch_no;
+  $('#detailKv').innerHTML = `
+    <div class="k">批次 ID</div><div class="mono">${esc(b.id)}</div>
+    <div class="k">状态</div><div><span class="badge b-${esc(b.status)}">${STATUS_LABEL[b.status]||b.status}</span> 提交人 ${esc(b.submitted_by)}</div>
+    <div class="k">编号区间</div><div class="mono">${b.min_id ?? '—'} ~ ${b.max_id ?? '—'}（${b.item_count} 条）</div>
+    <div class="k">创建 / 核对 / 入库</div><div>${fmtTime(b.created_at)} ｜ ${fmtTime(b.checked_at)} ｜ ${fmtTime(b.committed_at)}</div>
+    ${b.error ? `<div class="k">错误</div><div style="color:var(--err)">${esc(b.error)}</div>` : ''}`;
+  renderReport(b.check_report);
+  $('#detailItems').innerHTML = (b.items||[]).map(it => `
+    <tr>
+      <td class="mono"><b>${esc(it.alarm_id)}</b></td>
+      <td>${esc(it.title)}</td>
+      <td><span class="badge b-${esc(it.severity)}">${esc(it.severity)}</span></td>
+      <td class="mono">${fmtTime(it.alarm_time)}</td>
+      <td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(JSON.stringify(it.payload||{}))}">${esc(JSON.stringify(it.payload||{}))}</td>
+    </tr>`).join('');
+  loadBatches();
+}
+
+function renderReport(report) {
+  const el = $('#detailReport');
+  if (!report || !Object.keys(report).length) { el.innerHTML=''; return; }
+  if (report.valid === false) {
+    el.innerHTML = `<div class="alert err">❌ 核对不通过：${esc(report.message||'存在撞号')}
+      <br>冲突编号：<span class="mono">${esc((report.collision_ids||[]).join(', '))}</span></div>`;
+  } else if (report.committed_at) {
+    el.innerHTML = `<div class="alert ok">✅ 已入库：${esc(report.message||'')} ｜ 批次最大主键 ${report.max_id} ｜ 序列位置推进到 ${report.sequence_position}</div>`;
+  } else {
+    el.innerHTML = `<div class="alert ok">${esc(report.message||'核对通过')}（${report.item_count} 条）</div>`;
+  }
+}
+
+async function runCheck(id) {
+  $('#detailMsg').textContent = '核对中…';
+  const { data } = await api(`/api/batches/${id}/check`, {method:'POST'});
+  $('#detailMsg').textContent = '';
+  if (!data.ok) { toast(data.message||data.error||'核对失败','err'); return; }
+  renderReport(data.report);
+  await openBatch(id);
+  toast(data.report.valid ? '核对通过，无撞号' : '核对发现撞号', data.report.valid?'ok':'err');
+}
+$('#btnDetailCheck').addEventListener('click', ()=> selectedBatchId && runCheck(selectedBatchId));
+
+async function runCommit(id) {
+  $('#detailMsg').textContent = '原子入库中…';
+  const { data } = await api(`/api/batches/${id}/commit`, {method:'POST'});
+  $('#detailMsg').textContent = '';
+  await openBatch(id); loadBatches(); refreshStatus(); loadAlarms();
+  if (data.ok) toast(`批次 ${data.batch.batch_no} 入库成功（${data.batch.item_count} 条）`, 'ok');
+  else { toast('入库失败，整批已回滚', 'err'); $('#detailReport').insertAdjacentHTML('afterbegin',
+    `<div class="alert err">❌ ${esc(data.message||data.error)}</div>`); }
+}
+$('#btnDetailCommit').addEventListener('click', ()=> selectedBatchId && runCommit(selectedBatchId));
+
+// ---------------- 双常驻连接槽位 ----------------
+function slotMetaHtml(s) {
+  return `状态：${s.connected ? '<b style="color:var(--ok)">已连接（长驻）</b>' : '<b style="color:var(--err)">未连接</b>'}
+      ｜ 已写入 <b>${s.writes}</b> 条 ｜ 单独取号 <b>${s.take_numbers}</b> 次<br>
+      最近发出编号：<b class="mono" style="font-size:15px;color:var(--brand)">${s.last_id ?? '—'}</b>
+      ${s.last_title ? `｜ ${esc(s.last_title)}` : ''}
+      ${s.last_error ? `<br><span style="color:var(--err)">最近错误：${esc(s.last_error)}</span>` : ''}`;
+}
+
+function slotCardHtml(s) {
+  const dot = s.connected ? 'on' : 'off';
+  return `
+  <div class="slot" id="slot-${s.slot}">
+    <div class="slot-head">
+      <div class="slot-title"><span class="dot ${dot}"></span>常驻连接 ${s.name}</div>
+      <span class="muted" style="font-size:12px">backend pid <b class="mono slot-pid">${s.backend_pid ?? '—'}</b></span>
+    </div>
+    <div class="slot-meta">${slotMetaHtml(s)}</div>
+    <div class="row">
+      <input type="text" class="slot-title-input" placeholder="告警标题（留空自动生成）" style="flex:2;min-width:160px">
+      <select class="slot-sev" style="flex:0 0 110px">
+        <option value="info">info</option><option value="debug">debug</option>
+        <option value="warning" selected>warning</option><option value="critical">critical</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="btn-primary btn-sm slot-write" type="button">✍️ 写入新告警</button>
+      <button class="btn-ghost btn-sm slot-next" type="button">🔢 取号（不写入）</button>
+      <button class="btn-ghost btn-sm slot-reconnect" type="button">重连</button>
+      <span class="slot-msg muted" style="font-size:12px"></span>
+    </div>
+  </div>`;
+}
+
+function bindSlotCard(el, s) {
+  $('.slot-write', el).addEventListener('click', () => slotAction(s.slot, 'write', el));
+  $('.slot-next', el).addEventListener('click', () => slotAction(s.slot, 'next', el));
+  $('.slot-reconnect', el).addEventListener('click', async () => {
+    const btn = $('.slot-reconnect', el); btn.disabled = true;
+    const r = await api(`/api/online/slots/${s.slot}/reconnect`, {method:'POST'});
+    btn.disabled = false;
+    toast(r.data.ok ? `slot-${s.slot} 已重连（pid ${r.data.slot?.backend_pid ?? '?'}）` : '重连失败：' + (r.data.message||''),
+          r.data.ok ? 'ok' : 'err');
+    refreshSlots(null, true);
+  });
+}
+
+// flash: {槽位号: 提示HTML}；force=true 时整卡重建（手动刷新/重连），
+// 否则只原地更新状态元数据，不打断输入框焦点。
+async function refreshSlots(flash = null, force = false) {
+  const box = $('#slotCards');
+  let data;
+  try {
+    const resp = await api('/api/online/slots');
+    data = resp.data;
+  } catch(e) { box.innerHTML = `<div class="alert err">连接状态加载失败：${esc(e.message)}</div>`; return; }
+  if (!data.ok) return;
+
+  const existing = $$('.slot', box);
+  if (force || existing.length !== data.slots.length) {
+    const prev = new Map(existing.map(el => [el.id, {
+      title: $('.slot-title-input', el)?.value || '', sev: $('.slot-sev', el)?.value || 'warning'
+    }]));
+    box.innerHTML = data.slots.map(slotCardHtml).join('');
+    data.slots.forEach(s => {
+      const el = $(`#slot-${s.slot}`);
+      const keep = prev.get(el.id);
+      if (keep) { $('.slot-title-input', el).value = keep.title; $('.slot-sev', el).value = keep.sev; }
+      bindSlotCard(el, s);
+    });
+  } else {
+    data.slots.forEach(s => {
+      const el = $(`#slot-${s.slot}`);
+      const dot = $('.slot-head .dot', el);
+      if (dot) dot.className = 'dot ' + (s.connected ? 'on' : 'off');
+      const pid = $('.slot-pid', el); if (pid) pid.textContent = s.backend_pid ?? '—';
+      const meta = $('.slot-meta', el); if (meta) meta.innerHTML = slotMetaHtml(s);
+    });
+  }
+  if (flash) {
+    Object.entries(flash).forEach(([n, html]) => {
+      const m = $(`#slot-${n} .slot-msg`);
+      if (m) m.innerHTML = html;
+    });
+  }
+}
+$('#btnRefreshSlots').addEventListener('click', () => refreshSlots(null, true));
+
+async function slotAction(n, action, el) {
+  const msg = $('.slot-msg', el);
+  const title = $('.slot-title-input', el).value.trim();
+  const severity = $('.slot-sev', el).value;
+  const btns = $$('button', el); btns.forEach(b => b.disabled = true);
+  msg.textContent = '执行中…';
+  let flash = null;
+  try {
+    const path = action === 'write' ? `/api/online/slots/${n}/write` : `/api/online/slots/${n}/next`;
+    const body = action === 'write' ? { title: title || `在线告警-slot${n}-${Date.now()}`, severity } : {};
+    const { data } = await api(path, {method:'POST', body});
+    if (data.ok) {
+      const r = data.result;
+      flash = {[n]: action === 'write'
+        ? `✅ 序列发号 <b class="mono">${r.id}</b> 已入库（pid ${r.backend_pid}）`
+        : `🔢 序列发出编号 <b class="mono">${r.id}</b>（未写入，形成跳号）`};
+      toast(`${r.name} ${action==='write'?'写入':'取号'}成功：#${r.id}`, 'ok');
+      if (action === 'write') { $('.slot-title-input', el).value = ''; loadAlarms(); refreshStatus(); }
+    } else {
+      flash = {[n]: `<span style="color:var(--err)">❌ ${esc(data.message || data.error || '操作失败')}</span>`};
+      toast(`slot-${n} 操作失败`, 'err');
+    }
+  } catch(e) {
+    flash = {[n]: `<span style="color:var(--err)">❌ ${esc(e.message)}</span>`};
+  } finally {
+    btns.forEach(b => b.disabled = false);
+  }
+  await refreshSlots(flash);
+}
+
+// ---------------- 原号查询 / 最新告警 ----------------
+async function queryAlarm() {
+  const id = $('#queryId').value.trim();
+  const box = $('#queryResult');
+  if (!/^\d+$/.test(id)) { box.innerHTML = '<div class="alert warn">请输入数字编号</div>'; return; }
+  const { data } = await api(`/api/alarms/${id}`);
+  if (!data.ok) { box.innerHTML = `<div class="alert err">${esc(data.error||'未找到')}</div>`; return; }
+  const a = data.item;
+  box.innerHTML = `<div class="alert ${a.source==='history'?'ok':''}" style="${a.source==='online'?'background:#ecfeff;border-color:#67e8f9;color:#155e75':''}">
+    <b>编号 #${a.id}</b> <span class="badge b-${a.source}">${a.source==='history'?'历史补录':'在线采集'}</span>
+    <div style="margin-top:6px"><b>${esc(a.title)}</b></div>
+    <div class="muted" style="margin-top:4px">级别 ${esc(a.severity)} ｜ 告警时间 ${fmtTime(a.alarm_time)} ｜ 入库 ${fmtTime(a.created_at)}
+      ${a.writer_slot ? `｜ 槽位 ${esc(a.writer_slot)}` : ''} ${a.batch_id ? `｜ 批次 ${esc(a.batch_id)}` : ''}</div>
+    <div class="mono" style="margin-top:4px;font-size:12px;word-break:break-all">payload: ${esc(JSON.stringify(a.payload||{}))}</div>
+  </div>`;
+}
+$('#btnQuery').addEventListener('click', queryAlarm);
+$('#queryId').addEventListener('keydown', e => { if (e.key==='Enter') queryAlarm(); });
+
+async function loadAlarms() {
+  const { data } = await api('/api/alarms?limit=40');
+  const tb = $('#alarmRows');
+  if (!data.ok) return;
+  if (!data.items?.length) { tb.innerHTML='<tr><td colspan="4" class="muted" style="padding:14px">暂无告警</td></tr>'; return; }
+  tb.innerHTML = data.items.map(a => `
+    <tr style="cursor:pointer" data-id="${a.id}">
+      <td class="mono"><b>${esc(a.id)}</b></td>
+      <td><span class="badge b-${esc(a.source)}">${a.source==='history'?'历史':'在线'}</span></td>
+      <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.title)}">${esc(a.title)}</td>
+      <td class="mono muted">${esc(a.writer_slot||'—')}</td>
+    </tr>`).join('');
+  $$('#alarmRows tr').forEach(tr => tr.addEventListener('click', () => {
+    $('#queryId').value = tr.dataset.id; queryAlarm();
+    window.scrollTo({top:0, behavior:'smooth'});
+  }));
+}
+$('#btnReloadAlarms').addEventListener('click', loadAlarms);
+
+$('#btnRefreshAll').addEventListener('click', () => { refreshStatus(); loadBatches(); loadAlarms(); toast('已刷新'); });
+
+// ---------------- 自动刷新 ----------------
+refreshStatus(); loadBatches(); loadAlarms();
+setInterval(refreshStatus, 5000);
+setInterval(loadAlarms, 9000);
+setInterval(loadBatches, 15000);
+</script>
+</body>
+</html>
